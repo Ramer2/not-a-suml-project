@@ -575,12 +575,12 @@ The `IMAGE` line in `ci.yml` names `ramer2`, the account that owns the repositor
 `Ramer2/not-a-suml-project`. So the image goes to `ghcr.io/ramer2/...`, no matter which of us pushed.
 
 **Who can see the image?**
-A new GHCR package is private by default, even if the repo is public. Because the workflow pushed it with
-`GITHUB_TOKEN`, GitHub links the package to the repository. People with access to the repo get access
-to the package through that link. Ramer2, as the owner, can make it public: package page →
-**Package settings** → **Danger Zone** → **Change visibility** → **Public**. That cannot be undone.
-A private image needs `docker login ghcr.io` with a personal access token (classic, `read:packages`)
-before `docker pull`. A public image can be pulled without logging in.
+Everyone. Our package is **public**: its GitHub page opens without signing in, and `docker pull` works
+without `docker login`. I checked both. Because the workflow pushed it with `GITHUB_TOKEN`, GitHub linked
+the package to the repository, so it shows in the repo's **Packages** sidebar.
+The GitHub docs say a new package starts as private, but ours was public right after the first push.
+If a package were private, `docker pull` would first need `docker login ghcr.io` with a personal access
+token (classic, `read:packages`).
 
 **Why `python -m pytest` and not just `pytest`?**
 See the import explanation in section 2. In short: `python -m` adds the project root to the import path,
@@ -599,6 +599,13 @@ Open the red run in the Actions tab, click the job and read the first error in t
 If an `iris-streamlit` package already existed and was pushed by hand (not by this workflow), the
 `GITHUB_TOKEN` may not be allowed to write to it. Fix it on the package page under **Package settings** →
 **Manage Actions access**: add this repository with the **Write** role.
+
+**Our first run was red: `error from registry: denied` in "Push image to GHCR".**
+Install, test, build and login passed. The push uploaded all the layers, and then the registry refused to
+save the `latest` tag. That same push had just created the package. I changed no file and re-ran the failed
+job (Actions tab → the run → **Re-run jobs** → **Re-run failed jobs**, or
+`gh run rerun <run id> --failed`), and the re-run was green. The most likely reason: the package did not
+exist before, and GitHub set up the repository's write access to it while the first push was still running.
 
 **The push of `ci.yml` is rejected with `refusing to allow an OAuth App to create or update workflow ... without workflow scope`.**
 GitHub needs a login with the `workflow` scope to accept files in `.github/workflows/`. Run
@@ -635,9 +642,57 @@ Before class:
    `ghcr.io/ramer2/iris-streamlit:latest` and the `docker pull` command.
 5. Optional, to show that a push starts a run: change something small (for example, a line in this file),
    commit it and push it. The Actions tab shows a new run with a yellow dot while it runs, then a green check.
-6. Optional, if the package is public (or after `docker login ghcr.io` with a token): run the published image.
+6. Run the published image from the terminal (details in section 5):
    ```
    docker pull ghcr.io/ramer2/iris-streamlit:latest
    docker run -p 8501:8501 ghcr.io/ramer2/iris-streamlit:latest
    ```
-   Then open http://localhost:8501, the same as in Task 3.
+   Open http://localhost:8501, test a flower, then press Ctrl+C. This shows that the image in GHCR is the
+   working app.
+
+---
+
+## 5. How to run the image from the terminal (this machine)
+
+I tested every command below on this laptop, in a normal terminal, without `docker login`.
+
+**Check that Docker works:**
+```
+docker info
+```
+It prints details about the Docker server. On this machine Docker starts with the system, and my user is
+in the `docker` group, so no `sudo` is needed. Two errors can show up instead:
+- `Cannot connect to the Docker daemon` → Docker is not running. Start it with `sudo systemctl start docker`.
+- `permission denied ... docker.sock` → the user is not in the `docker` group. Use `sudo docker ...`, or run
+  `sudo usermod -aG docker $USER` and then log out and in again.
+
+**Run the published image (Task 4):**
+```
+docker pull ghcr.io/ramer2/iris-streamlit:latest
+docker run -p 8501:8501 ghcr.io/ramer2/iris-streamlit:latest
+```
+`docker pull` downloads the image that the workflow pushed. The package is public, so no login is needed.
+The first time it ends with `Status: Downloaded newer image for ghcr.io/ramer2/iris-streamlit:latest`, and
+later with `Status: Image is up to date ...` if nothing changed.
+`docker run` works the same as in Task 3; only the image name is different. Open http://localhost:8501,
+test the three flowers from the table in section 4 of Task 3, then stop the container with **Ctrl+C**.
+
+Why `docker pull` first? `docker run` downloads a missing image by itself, but it does not update an image
+that is already on the machine. `docker pull` gets the newest `latest` from GHCR.
+
+**Quick check without a browser:**
+```
+docker run --rm ghcr.io/ramer2/iris-streamlit:latest python app/predict.py
+```
+It prints `predict.py OK`: the code and the model inside the published image work.
+
+**Build the image from the repo instead (Task 3):**
+```
+docker build -t iris-streamlit .
+docker run -p 8501:8501 iris-streamlit
+```
+Run these from the project root. Both images contain the same app. The difference is where the image was
+built: `iris-streamlit` on my machine, `ghcr.io/ramer2/iris-streamlit` on GitHub's runner.
+
+If `docker run` says `port is already allocated`, something already uses port 8501. See "Something fails.
+Where do I look?" in the Task 3 part.
