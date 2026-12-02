@@ -4,6 +4,9 @@ The flow: **Dockerfile → `docker build` → image → `docker run` → contain
 
 The Task 2 notes about the app code itself are in git history: `git show 97cce4e:DEFENSE.md`.
 
+This file covers two tasks: Task 3 (Docker) comes first, and
+[Task 4 (GitHub Actions)](#task-4-automate-tests-and-docker-builds-with-github-actions-defense-notes) starts after it.
+
 ---
 
 ## 1. Project structure
@@ -316,3 +319,325 @@ docker run --rm iris-streamlit ls -la /app /app/app
 ```
 The first prints `predict.py OK`, the second lists the files from section 1. `--rm` deletes the
 container as soon as the command finishes.
+
+---
+---
+
+# Task 4: Automate tests and Docker builds with GitHub Actions (defense notes)
+
+The flow: **`git push` → GitHub starts the workflow → check out the code → install Python and the
+packages → `pytest` → `docker build` → log in to GHCR → `docker push` → `ghcr.io/ramer2/iris-streamlit:latest`.**
+
+---
+
+## 1. New files
+
+```
+not-a-suml-project/
+├── .github/
+│   └── workflows/
+│       └── ci.yml        NEW: the GitHub Actions workflow
+├── tests/
+│   └── test_app.py       NEW: one pytest test for predict()
+├── .gitignore            NEW: keeps .venv, __pycache__ and .pytest_cache out of git
+├── Dockerfile            unchanged from Task 3
+├── .dockerignore         unchanged from Task 3
+├── requirements.txt      unchanged from Task 3
+├── model.joblib          unchanged (it must be committed: the runner only gets what is in git)
+└── app/                  unchanged
+```
+
+| File | Job |
+|---|---|
+| `tests/test_app.py` | Calls `predict()` with one flower and checks that the answer is one of the three species. |
+| `.github/workflows/ci.yml` | Tells GitHub what to do on every push: test, build, log in, push the image. |
+| `.gitignore` | Stops git from committing the local venv and the cache folders that Python and pytest create. |
+
+The tests and the workflow do not go into the image: the `Dockerfile` copies only `requirements.txt`,
+`app/` and `model.joblib`.
+
+---
+
+## 2. Walking through the files
+
+### `tests/test_app.py`
+
+```python
+from app.predict import predict
+```
+Imports the function from `app/predict.py`: `app` is the folder, `predict` is the file in it.
+This works when the tests run as `python -m pytest` from the project root, because `python -m` puts the
+current folder on Python's import path, and Python finds the `app/` folder there.
+Plain `pytest` does not add the current folder and fails with
+`ModuleNotFoundError: No module named 'app'`. I tried both. The assignment and the workflow both use
+`python -m pytest`.
+
+`app/` has no `__init__.py`. Python 3 still imports it as a package (a "namespace package").
+
+Importing `app/predict.py` also runs its top-level code, so the import already loads `model.joblib`.
+If the model file were missing or could not be loaded, the test would fail at this line.
+
+```python
+def test_prediction_returns_valid_species():
+```
+pytest looks for files named `test_*.py` and runs every function in them whose name starts with `test_`.
+
+```python
+    features = [5.1, 3.5, 1.4, 0.2]
+    result = predict(features)
+    assert isinstance(result, str)
+    assert result in {"setosa", "versicolor", "virginica"}
+```
+- Four valid measurements in training order (a setosa flower from the dataset).
+- `predict()` from Task 2 returns the species **name** (`SPECIES[label]`), not the class ID 0/1/2.
+  The assignment says to test the function's real contract, so the test checks for a string and the
+  three names. I did not change `predict()` to fit the `{0, 1, 2}` example in the PDF.
+- If an `assert` condition is false, pytest marks the test as failed and prints the values it compared.
+
+What the test does **not** prove: that the predicted species is the right one, or how accurate the model
+is. It proves that the model loads and returns an allowed class. The accuracy (0.9333) was measured in Task 1.
+
+### `.github/workflows/ci.yml`, line by line
+
+```yaml
+name: Iris CI
+```
+The name shown in the Actions tab.
+
+```yaml
+on:
+  push:
+```
+The **event**: GitHub starts the workflow on every push, to any branch.
+
+```yaml
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+```
+One **job** called `test-and-build`. It runs on a fresh Ubuntu machine from GitHub, called a **runner**.
+
+```yaml
+    permissions:
+      contents: read
+      packages: write
+```
+What the job's `GITHUB_TOKEN` may do. `contents: read` lets the checkout step read the repo.
+`packages: write` lets the job push to GitHub Packages, and GHCR is part of GitHub Packages.
+Without `packages: write`, the push step fails with a permission error.
+
+```yaml
+    env:
+      IMAGE: ghcr.io/ramer2/iris-streamlit:latest
+```
+The image name. It is defined once, and the build and push steps use it as `$IMAGE`.
+- `ghcr.io` is the registry.
+- `ramer2` is the owner of the repository. The repo is `Ramer2/not-a-suml-project`, but Docker only accepts
+  lowercase image names: `ghcr.io/Ramer2/...` fails with
+  `repository name (Ramer2/iris-streamlit) must be lowercase`. I checked this.
+- `iris-streamlit` is the image name from Task 3.
+- `latest` is the tag.
+
+```yaml
+      - name: Check out the repository
+        uses: actions/checkout@v7
+```
+The runner starts without the project files. This step downloads the repo at the commit that was pushed.
+`uses:` runs a ready-made action, and `@v7` is its version.
+
+```yaml
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+```
+Installs Python 3.12, the same version as in the Docker image. The quotes make YAML read it as text
+(without them, `3.10` would turn into the number `3.1`).
+
+```yaml
+      - name: Install dependencies
+        run: pip install -r requirements.txt pytest==9.2.0
+```
+`run:` runs a shell command. This installs the app's packages plus pytest, pinned with `==` like the rest.
+pytest is not in `requirements.txt` on purpose: the Docker image installs that file, and the running
+app does not need pytest. The assignment allows a pinned test dependency in the workflow instead.
+
+```yaml
+      - name: Run tests
+        run: python -m pytest
+```
+Runs the test. If it fails, the command ends with an error code, the step turns red and **all later
+steps are skipped**, so nothing gets built or published.
+
+```yaml
+      - name: Build Docker image
+        run: docker build -t "$IMAGE" .
+```
+The same command as in Task 3, only the name is the full GHCR address. GitHub's Ubuntu runners
+come with Docker installed. The build uses the committed `Dockerfile`, `requirements.txt`, `app/` and `model.joblib`.
+
+```yaml
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+```
+Logs Docker in to `ghcr.io`. `github.actor` is the account that pushed. `secrets.GITHUB_TOKEN` is a
+temporary token that GitHub creates for each job, with the rights from the `permissions:` block.
+It expires when the job ends. No password or personal token is written in the file.
+`${{ ... }}` is a GitHub expression: GitHub fills in the value before the step runs.
+
+```yaml
+      - name: Push image to GHCR
+        run: docker push "$IMAGE"
+```
+Uploads the image to the registry. After a green run it is at `ghcr.io/ramer2/iris-streamlit:latest`.
+
+**Why one job and not two?** The steps of one job run in order on one machine, and a failed step stops
+the rest. That gives the order "test → build → publish" with no extra setup. Two jobs would run on two
+separate machines, so the publish job would need `needs:` and would not have the built image.
+
+### `.gitignore`
+
+```
+.venv/
+__pycache__/
+.pytest_cache/
+```
+The local venv is in `.venv/`, and running the tests creates `.pytest_cache/` and `__pycache__/` folders.
+They belong to my computer only, so git ignores them. In `.gitignore` a pattern without a `/` at the
+start matches in every folder. `.dockerignore` works differently, which is why Task 3 needed `**/` there.
+
+---
+
+## 3. Questions from the assignment
+
+### The four you must be ready to explain
+
+**Q1. What starts the workflow?**
+A push to the repository, to any branch (`on: push`). GitHub reads the files in `.github/workflows/`
+and starts each workflow whose event matches. Each run uses the code from that push. The push that
+added `ci.yml` started the first run.
+
+**Q2. What does the test check?**
+It checks that `predict()` can be imported (which also loads `model.joblib`), accepts four measurements
+and returns a string that is one of the three species names. It does not check that the species is
+correct, and it does not measure accuracy.
+
+**Q3. Why does testing come before publishing?**
+So a version that fails the test or the Docker build is not published. The test is basic: a
+`predict()` that always returned `"setosa"` would still pass it. If the test fails, the job stops and GitHub skips the
+build, login and push steps. GHCR keeps the last good image. The Docker build is a second, separate
+check: a passing test does not prove that the image builds (for example, a typo in the `Dockerfile`,
+or `.dockerignore` hiding `model.joblib`). The push runs only after both checks pass.
+
+**Q4. How does the workflow get permission to push the image?**
+GitHub creates a temporary `GITHUB_TOKEN` for every job. The `permissions:` block sets what it may do:
+`contents: read` and `packages: write`. The login step gives this token to `ghcr.io` as the password,
+with `github.actor` as the username, and `docker push` then uses that login. The file contains no
+password or personal token; the token comes from `secrets.GITHUB_TOKEN` and expires when the job ends.
+
+### Other questions from the learning material (short answers)
+
+**Where do the commands run?**
+On a runner: a fresh virtual machine (`ubuntu-latest`) from GitHub. GitHub preinstalls common tools on
+it, such as git and Docker, but it has no project files, none of the project's packages, not my venv and
+not my local Docker image. That is why the workflow checks out the code and installs the packages. Each run is a fresh attempt to rebuild the project from what is committed.
+
+**Does my local Docker image go to GitHub when I push?**
+No. A push sends only committed files, and the runner builds a new image from them. If the build
+fails on GitHub but works on my computer, I check what is in the repo (`git ls-files`), not what is on
+my disk. That is also why `model.joblib` must be committed.
+
+**What does a green run prove?**
+That the test passed, the image built and the push succeeded. It does not prove that someone opened
+the Streamlit page and tried the inputs; I did that browser check in Task 3.
+
+**Is the app online now?**
+No. GHCR stores images so people can find and download them (`docker pull`). It does not run them.
+To use the app, someone must `docker run` the image.
+
+**`latest` or a version tag?**
+`latest` is a label that moves: every green run replaces it with the new image. A tag with the commit
+SHA names the commit that the image was built from, so it is easy to find the build for one commit.
+Tags can still be overwritten; only the image digest (`sha256:...`) identifies the exact image content.
+The checkpoint asks for `latest`, so the workflow publishes only that. A SHA tag would need one more `docker tag` and `docker push` with `$GITHUB_SHA` in the name.
+
+**Does every push publish a new image?**
+Yes. A push to any branch runs the whole workflow, and a green run replaces `latest`. The assignment
+asks for a run on every push. To publish only from `master`, the login and push steps would get
+`if: github.ref == 'refs/heads/master'`.
+
+**Why is the image under `ramer2` and not under my account?**
+The `IMAGE` line in `ci.yml` names `ramer2`, the account that owns the repository
+`Ramer2/not-a-suml-project`. So the image goes to `ghcr.io/ramer2/...`, no matter which of us pushed.
+
+**Who can see the image?**
+A new GHCR package is private by default, even if the repo is public. Because the workflow pushed it with
+`GITHUB_TOKEN`, GitHub links the package to the repository. People with access to the repo get access
+to the package through that link. Ramer2, as the owner, can make it public: package page →
+**Package settings** → **Danger Zone** → **Change visibility** → **Public**. That cannot be undone.
+A private image needs `docker login ghcr.io` with a personal access token (classic, `read:packages`)
+before `docker pull`. A public image can be pulled without logging in.
+
+**Why `python -m pytest` and not just `pytest`?**
+See the import explanation in section 2. In short: `python -m` adds the project root to the import path,
+plain `pytest` does not, and then `from app.predict import predict` fails.
+
+**A step failed. Where do I look?**
+Open the red run in the Actions tab, click the job and read the first error in the red step.
+
+| Failed step | Check first |
+|---|---|
+| Install dependencies | Package names, pinned versions, Python version. |
+| Run tests | `python -m pytest` (not `pytest`), the model path, the assertion, is `model.joblib` committed? |
+| Build Docker image | `Dockerfile` paths, `.dockerignore`, are all the files the build needs committed? |
+| Log in to GHCR / Push image to GHCR | `packages: write`, lowercase image name, the package settings on GitHub. |
+
+If an `iris-streamlit` package already existed and was pushed by hand (not by this workflow), the
+`GITHUB_TOKEN` may not be allowed to write to it. Fix it on the package page under **Package settings** →
+**Manage Actions access**: add this repository with the **Write** role.
+
+**The push of `ci.yml` is rejected with `refusing to allow an OAuth App to create or update workflow ... without workflow scope`.**
+GitHub needs a login with the `workflow` scope to accept files in `.github/workflows/`. Run
+`gh auth refresh -s workflow`, then push again. My `MarcinGolbergUni` login already has this scope.
+
+---
+
+## 4. Demo script (what to show in class)
+
+Before class:
+- In VS Code, open `not-a-suml-project` and open a terminal in the project root.
+- On GitHub, check that the run for the latest commit is green (Actions tab).
+
+1. Run the test locally:
+   ```
+   source .venv/bin/activate
+   python -m pytest
+   ```
+   The output ends with `1 passed`. `python -m pytest -v` also prints the test's name.
+   On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1`.
+   If `.venv` does not exist, create it first (any Python 3.12 works; this uses `uv`):
+   ```
+   uv venv --python 3.12 .venv
+   source .venv/bin/activate
+   uv pip install -r requirements.txt pytest==9.2.0
+   ```
+2. Show `tests/test_app.py` and `.github/workflows/ci.yml` in the Explorer (section 2).
+3. On GitHub, open the repo's **Actions** tab and click the latest **Iris CI** run (green check). Click the
+   `test-and-build` job and expand:
+   - **Run tests**: shows `1 passed`.
+   - **Push image to GHCR**: ends with `latest: digest: sha256:...`, which proves the image was uploaded.
+4. Show the image: on the repo's main page, the right sidebar has **Packages** → `iris-streamlit`. The
+   direct link is https://github.com/users/Ramer2/packages/container/package/iris-streamlit. The page shows
+   `ghcr.io/ramer2/iris-streamlit:latest` and the `docker pull` command.
+5. Optional, to show that a push starts a run: change something small (for example, a line in this file),
+   commit it and push it. The Actions tab shows a new run with a yellow dot while it runs, then a green check.
+6. Optional, if the package is public (or after `docker login ghcr.io` with a token): run the published image.
+   ```
+   docker pull ghcr.io/ramer2/iris-streamlit:latest
+   docker run -p 8501:8501 ghcr.io/ramer2/iris-streamlit:latest
+   ```
+   Then open http://localhost:8501, the same as in Task 3.
