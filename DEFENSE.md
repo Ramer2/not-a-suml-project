@@ -244,6 +244,8 @@ the container's address on Docker's internal network, and the External URL is St
 public IP. The browser reaches the app through the `-p` mapping, so `localhost` is the address to use.
 
 **Something fails. Where do I look?**
+- **`docker build` says `'docker build' requires 1 argument`** → the build context is missing.
+  Add the final `.`: `docker build -t iris-streamlit .` (see Q2).
 - **The image does not build** → find the first failed step in the output. Did I run the command from
   the project root? Did `.dockerignore` hide a file that `COPY` needs?
 - **It builds, but the container stops** → read the error from `docker run`: check the `CMD` command,
