@@ -125,6 +125,7 @@ joblib==1.6.0
 venv/
 **/__pycache__/
 **/*.pyc
+.pytest_cache/
 .idea/
 .git/
 train_model.py
@@ -138,6 +139,8 @@ removes files from it:
   A plain `__pycache__/` only matches a folder in the project root. Running the app locally creates
   `app/__pycache__/`, and without `**/` that folder would be copied into the image by `COPY app/ ./app/`.
   I tested both versions.
+- `.pytest_cache/`: the cache that pytest creates when I run the Task 4 test locally. The app does not
+  need it.
 - `.idea/`: PyCharm project settings that are still in the repo. `.git/`: git history.
 - `train_model.py`: the container needs the **trained model**, not training.
 - `*.md`: these notes.
@@ -343,7 +346,7 @@ not-a-suml-project/
 │   └── test_app.py       NEW: one pytest test for predict()
 ├── .gitignore            NEW: keeps .venv, __pycache__ and .pytest_cache out of git
 ├── Dockerfile            unchanged from Task 3
-├── .dockerignore         unchanged from Task 3
+├── .dockerignore         one line added: .pytest_cache/
 ├── requirements.txt      unchanged from Task 3
 ├── model.joblib          unchanged (it must be committed: the runner only gets what is in git)
 └── app/                  unchanged
