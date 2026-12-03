@@ -129,6 +129,8 @@ venv/
 .idea/
 .git/
 train_model.py
+tests/
+.github/
 *.md
 ```
 Before building, Docker sends the build context (the whole folder) to the builder. `.dockerignore`
@@ -143,6 +145,7 @@ removes files from it:
   need it.
 - `.idea/`: PyCharm project settings that are still in the repo. `.git/`: git history.
 - `train_model.py`: the container needs the **trained model**, not training.
+- `tests/`, `.github/`: the Task 4 test and CI workflow. GitHub runs them; the container does not need them.
 - `*.md`: these notes.
 
 What it keeps: `app/`, `model.joblib`, `requirements.txt`, i.e. everything `COPY` needs.
@@ -236,8 +239,6 @@ that does not matter: the container is isolated and nothing else uses its Python
 **The build starts with `DEPRECATED: The legacy builder is deprecated`. Is that a problem?**
 No. Ubuntu's `docker.io` package comes without the `buildx` plugin, so Docker uses its older builder.
 The image is still built correctly; the output ends with `Successfully tagged iris-streamlit:latest`.
-Docker Desktop uses the newer builder (BuildKit), which prints `[+] Building` and ends with
-`naming to docker.io/library/iris-streamlit:latest`.
 
 **Streamlit prints a Local, a Network and an External URL. Which one do I open?**
 `http://localhost:8501`, the Local URL. Streamlit prints these addresses from inside the container, so it
@@ -267,8 +268,8 @@ public IP. The browser reaches the app through the `-p` mapping, so `localhost` 
 ## 4. Demo script (what to show in class, in VS Code)
 
 Before class:
-- Make sure Docker is running. On Windows or macOS, start **Docker Desktop** and wait until it reports
-  that the engine is running. On Linux the Docker service starts with the system.
+- Make sure Docker is running. On this laptop the Docker service starts with the system, and `docker info`
+  checks it. Section 5 of the Task 4 part lists the two errors it can print and how to fix them.
 - In VS Code: **File → Open Folder…** and choose `not-a-suml-project` (the folder with the `Dockerfile`).
 - Open a terminal: **Terminal → New Terminal** (Ctrl+`). It starts in the project root; `ls` should list
   `Dockerfile`, `app` and `model.joblib`.
@@ -285,8 +286,7 @@ You don't need the venv for this task. Python and the packages live in the image
    ```
    docker build -t iris-streamlit .
    ```
-   Success = no errors, and the output ends with `Successfully tagged iris-streamlit:latest`
-   (or `naming to docker.io/library/iris-streamlit:latest` with Docker Desktop). Then:
+   Success = no errors, and the output ends with `Successfully tagged iris-streamlit:latest`. Then:
    ```
    docker images
    ```
@@ -346,7 +346,7 @@ not-a-suml-project/
 │   └── test_app.py       NEW: one pytest test for predict()
 ├── .gitignore            NEW: keeps .venv, __pycache__ and .pytest_cache out of git
 ├── Dockerfile            unchanged from Task 3
-├── .dockerignore         one line added: .pytest_cache/
+├── .dockerignore         lines added: .pytest_cache/, tests/, .github/
 ├── requirements.txt      unchanged from Task 3
 ├── model.joblib          unchanged (it must be committed: the runner only gets what is in git)
 └── app/                  unchanged
@@ -630,7 +630,6 @@ Before class:
    python -m pytest
    ```
    The output ends with `1 passed`. `python -m pytest -v` also prints the test's name.
-   On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1`.
    If `.venv` does not exist, create it first (any Python 3.12 works; this uses `uv`):
    ```
    uv venv --python 3.12 .venv

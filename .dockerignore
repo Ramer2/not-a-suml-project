@@ -6,4 +6,6 @@ venv/
 .idea/
 .git/
 train_model.py
+tests/
+.github/
 *.md
