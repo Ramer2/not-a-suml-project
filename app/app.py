@@ -1,11 +1,12 @@
 """
 Task 2 - Streamlit interface. Run from the project root:  streamlit run app/app.py
 """
+
 import streamlit as st
 
 from predict import predict  # works because Streamlit puts app/ on sys.path
 
-st.title("Iris Species Predictor")
+st.title("Iris Species Predictor test")
 st.write(
     "Enter the four measurements of an iris flower (in centimeters) and click "
     "**Predict**. The app predicts the species: setosa, versicolor or virginica."
