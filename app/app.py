@@ -2,6 +2,9 @@
 Task 2 - Streamlit interface. Run from the project root:  streamlit run app/app.py
 """
 
+import json
+from pathlib import Path
+
 import streamlit as st
 
 from predict import predict  # works because Streamlit puts app/ on sys.path
@@ -22,3 +25,14 @@ if st.button("Predict"):
     features = [sepal_length, sepal_width, petal_length, petal_width]  # training order
     species = predict(features)
     st.success(f"Predicted species: {species.capitalize()}")
+
+# Footer: which model is in use. Written by train_model.py next to model.joblib.
+meta = json.loads((Path(__file__).resolve().parent / "model_meta.json").read_text())
+st.divider()
+st.caption(
+    f"Version: {meta['version']}  \n"
+    f"Best model: {meta['best_model']}  \n"
+    f"MLflow run: {meta['mlflow_run_id']}  \n"
+    f"Accuracy: {meta['metrics']['accuracy']:.3f}  \n"
+    f"[Open MLflow UI](http://localhost:5000)"
+)

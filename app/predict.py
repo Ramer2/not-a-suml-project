@@ -1,5 +1,5 @@
 """
-Task 2 - Prediction logic: load the model from Task 1 and classify one flower.
+Task 2 - Prediction logic: load the model saved by train_model.py and classify one flower.
 """
 from pathlib import Path
 
@@ -8,9 +8,9 @@ from sklearn.datasets import load_iris
 
 # Path is built from this file's location, not the current working directory,
 # so it works no matter which folder the app is started from.
-MODEL_PATH = Path(__file__).resolve().parent.parent / "model.joblib"
+MODEL_PATH = Path(__file__).resolve().parent / "model.joblib"
 
-model = joblib.load(MODEL_PATH)              # already fitted in Task 1 -> no fit() here
+model = joblib.load(MODEL_PATH)              # already fitted by train_model.py -> no fit() here
 SPECIES = load_iris().target_names.tolist()  # index = label: 0 setosa, 1 versicolor, 2 virginica
 
 

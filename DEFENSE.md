@@ -4,8 +4,9 @@ The flow: **Dockerfile → `docker build` → image → `docker run` → contain
 
 The Task 2 notes about the app code itself are in git history: `git show 97cce4e:DEFENSE.md`.
 
-This file covers two tasks: Task 3 (Docker) comes first, and
-[Task 4 (GitHub Actions)](#task-4-automate-tests-and-docker-builds-with-github-actions-defense-notes) starts after it.
+This file covers three tasks: Task 3 (Docker) comes first,
+[Task 4 (GitHub Actions)](#task-4-automate-tests-and-docker-builds-with-github-actions-defense-notes) follows, and
+[Task 5 (MLflow)](#task-5-experiment-tracking-and-model-versioning-with-mlflow-defense-notes) is last.
 
 ---
 
@@ -700,3 +701,119 @@ built: `iris-streamlit` on my machine, `ghcr.io/ramer2/iris-streamlit` on GitHub
 
 If `docker run` says `port is already allocated`, something already uses port 8501. See "Something fails.
 Where do I look?" in the Task 3 part.
+
+---
+
+# Task 5: Experiment tracking and model versioning with MLflow (defense notes)
+
+The flow: **`train_model.py` → 4 runs in `iris-model-zoo` → pick the best F1-macro → `app/model.joblib` + `app/model_meta.json` → register as `IrisModel` → Streamlit shows the metadata.**
+
+## 1. How to run it
+
+```
+# once: Python 3.12 venv with the training packages
+uv venv --python 3.12 .venv
+uv pip install --python .venv/Scripts/python.exe -r requirements-train.txt
+
+# terminal 1, project root: tracking server (keep it running)
+.venv/Scripts/mlflow server --backend-store-uri sqlite:///mlflow.db --port 5000
+
+# terminal 2, project root
+.venv/Scripts/python train_model.py
+.venv/Scripts/streamlit run app/app.py
+```
+
+The system Python on this machine is 3.10, and the pinned `streamlit==1.67.0` and
+`scikit-learn==1.9.1` do not install on it. The Docker image uses 3.12, so the venv does too.
+
+## 2. What changed
+
+| File | Change |
+|---|---|
+| `train_model.py` | Rewritten. Trains 4 models with MLflow tracking, then saves and registers the best one. |
+| `app/model.joblib` | New location of the model (was `model.joblib` in the root, now deleted). Written by the script. |
+| `app/model_meta.json` | New. Name, metrics and run ID of the winner, plus the project version. |
+| `app/app.py` | Footer that reads `model_meta.json`: version, best model, run ID, accuracy, MLflow link. |
+| `app/predict.py` | Loads `app/model.joblib` instead of the root file. |
+| `requirements-train.txt` | New: `requirements.txt` plus pinned `mlflow==3.18.1` and `matplotlib==3.11.2`. |
+| `Dockerfile` | No longer copies the root `model.joblib`. The model now comes in with `app/`. |
+| `.gitignore`, `.dockerignore` | Leave out `mlflow.db` and `mlartifacts/` (the local tracking store). |
+
+MLflow lives in a separate requirements file because only training needs it. The app and the Docker
+image still install `requirements.txt` alone, so the image and the CI job do not grow by the size of MLflow.
+
+## 3. Decisions in `train_model.py`
+
+- **Same split for all four models.** One `train_test_split(test_size=0.20, random_state=67)`, the
+  same split as Task 1. Every metric logged for comparison comes from this 20% **validation** split
+  (each run has the tag `eval_split=validation`). There is no separate test set: with 150 flowers,
+  splitting off another 20% would leave very few samples in each part.
+- **Scaling inside a Pipeline.** Logistic Regression, SVM and KNN get `StandardScaler` in a
+  `Pipeline`. The scaler is fitted on the training data only and is saved inside `model.joblib`, so the
+  app scales its input the same way. Random Forest does not need scaling.
+- **Each model logs its own parameters.** Random Forest logs `n_estimators`, `max_depth` and
+  `random_state`, KNN logs `n_neighbors` and `weights`, and so on. Each run also logs `scaler`.
+- **Metrics** (same names in every run): `accuracy`, `f1_macro`, `precision_macro`, `recall_macro`,
+  `roc_auc_ovr_macro`.
+- **ROC-AUC for SVM is not calculated.** A default `SVC` has no `predict_proba`, and multiclass ROC-AUC
+  needs a probability for each class. `SVC(probability=True)` is deprecated in scikit-learn 1.9, so the
+  SVM run gets the tag `roc_auc_ovr_macro = not calculated (no predict_proba)` instead of the metric. A 0
+  would look like a real (terrible) score.
+- **Artifacts per run:** `confusion_matrix.png`, `classification_report.txt` and `model.joblib`. Each
+  run writes them to its own temporary folder, so one run cannot overwrite another's files before they
+  are logged. Each run also logs an MLflow-format model (`mlflow.sklearn.log_model`), which is the
+  one used for the registry.
+- **`skops_trusted_types`.** MLflow 3.18 saves sklearn models with skops, which refuses the Random
+  Forest tree and the KNN KD-tree types unless they are marked as trusted. We trained these models in
+  the same script, so trusting them is safe.
+- **Winner:** `max(results, key=f1_macro)`. On a tie, the model listed first wins.
+- **Registration happens once, after the loop**, and only for the winner:
+  `mlflow.register_model(best["model_uri"], "IrisModel")`. The first call creates `IrisModel` version 1, and
+  each later run of the script adds a new version.
+- **Self-check:** at the end the script loads `app/model.joblib` and checks that it predicts the
+  same as the winning model.
+
+Result of a fresh run (validation split):
+
+| Model | f1_macro | accuracy |
+|---|---|---|
+| **Random Forest** | **0.9629** | **0.9667** |
+| SVM | 0.9286 | 0.9333 |
+| KNN | 0.9286 | 0.9333 |
+| Logistic Regression | 0.8963 | 0.9000 |
+
+Validation has only 30 flowers, so one wrong prediction moves accuracy by 0.033. The ranking can change
+with a different `random_state`. A stratified split was tried first and gave a three-way tie at 0.8997.
+
+## 4. Questions from the assignment
+
+**Experiment, run, registered model version: what is the difference?**
+An experiment (`iris-model-zoo`) groups related work. A run is one training attempt inside it, with
+its parameters, metrics, tags and artifacts. One execution of the script adds 4 runs. A registered model
+version is a model we picked for reuse: `IrisModel` version N points to the MLflow model logged by one
+specific run. All runs stay in the experiment, but only the winners get versions.
+
+**Why must `app/model.joblib` match the run ID in `app/model_meta.json`?**
+The run ID is how we trace the model in the app back to its parameters, metrics and confusion matrix in
+MLflow. If the two files came from different runs, the footer would show the scores of a model the app
+is not using. The script writes both files from the same `best` record, one after the other.
+
+**Project version vs registry version?**
+`v1.0.0` is a label we choose and set as a tag. The registry version (1, 2, 3...) is a number MLflow
+assigns each time we register. `model_meta.json` stores both, under separate keys (`version` and
+`registry_version`).
+
+**Why SQLite and a server instead of `./mlruns`?**
+The Model Registry needs a database backend. Training and the UI both use the server on port 5000, so
+they read and write the same `mlflow.db`. If they used different stores, the UI would look empty.
+
+## 5. Demo script
+
+1. Terminal 1: start `mlflow server ...`, open http://localhost:5000.
+2. Terminal 2: `python train_model.py`. Point at the 4 result lines and the "Best model" line.
+3. MLflow UI → `iris-model-zoo`: 4 new runs. Open Random Forest and SVM: parameters, metrics, the
+   `version` tag, the SVM ROC-AUC tag, then the confusion matrix and report under Artifacts.
+4. Compare the runs on `f1_macro` (select all 4 → Compare) to show why Random Forest won.
+5. Models tab → `IrisModel`: the new version and the run it links to (same ID as in `model_meta.json`).
+6. Open `app/model_meta.json`.
+7. `streamlit run app/app.py`: make a prediction and show the footer.
