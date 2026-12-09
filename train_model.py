@@ -1,82 +1,158 @@
 """
-Task 1 - Train, evaluate, save and reuse a first ML model.
+Task 5 - Train four classifiers, track them with MLflow, keep and register the best.
 
-Workflow: load data -> split -> train -> predict -> evaluate -> save -> load & reuse
-Dataset:  Iris (scikit-learn) - multiclass classification, 3 species.
+Start the tracking server first (project root, separate terminal):
+    mlflow server --backend-store-uri sqlite:///mlflow.db --port 5000
+Then:
+    python train_model.py
+
+One execution = four runs in the "iris-model-zoo" experiment. All metrics logged for
+comparison come from the same 20% VALIDATION split; the winner is the highest f1_macro.
 """
-import os
+import json
+import tempfile
+from pathlib import Path
 
 import joblib
+import matplotlib
+
+matplotlib.use("Agg")  # write images to files, no window needed
+import matplotlib.pyplot as plt
+import mlflow
+import mlflow.sklearn
 from sklearn.datasets import load_iris
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, confusion_matrix
+from sklearn.metrics import (
+    ConfusionMatrixDisplay,
+    accuracy_score,
+    classification_report,
+    f1_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
 from sklearn.model_selection import train_test_split
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
 
-MODEL_PATH = "model.joblib"
+TRACKING_URI = "http://127.0.0.1:5000"
+EXPERIMENT = "iris-model-zoo"
+REGISTERED_MODEL = "IrisModel"
+VERSION = "v1.0.0"  # project version tag, NOT the MLflow registry version
+SEED = 67
+APP_DIR = Path(__file__).resolve().parent / "app"
 
-# --- Step 1: Load and explore the dataset ---
+# --- Data: one reproducible split shared by all four models ---
 iris = load_iris()
-X = iris.data    # features (150, 4): one row = 4 measurements (cm) of ONE flower
-y = iris.target  # target (150,): one value = that flower's species, encoded 0/1/2
-
-print("=== Step 1: Dataset ===")
-print("Number of samples: ", X.shape[0])
-print("Number of features:", X.shape[1])
-print("Feature names:     ", iris.feature_names)
-print("Class names:       ", iris.target_names.tolist())  # index = label value in y
-
-# --- Step 2: Create training and test sets (80/20) ---
-# The model never sees the test set during training, so the test score estimates
-# how it performs on NEW data (generalisation) instead of rewarding memorisation.
-X_train, X_test, y_train, y_test = train_test_split(
-    X, y, test_size=0.20, random_state=67  # fixed seed -> identical split on every run
+X_train, X_val, y_train, y_val = train_test_split(
+    iris.data, iris.target, test_size=0.20, random_state=SEED  # same split as Task 1
 )
 
-print("\n=== Step 2: Train/test split ===")
-print("Training samples:", len(X_train))
-print("Test samples:    ", len(X_test))
+# Each entry: (classifier, its own meaningful parameters).
+# LR, SVM and KNN depend on feature scale, so they get a StandardScaler inside a Pipeline:
+# the scaler is fitted on training data only and is saved together with the model.
+# SVC keeps its default (no predict_proba): probability=True is deprecated in sklearn 1.9,
+# so SVM's ROC-AUC is recorded as "not calculated" instead of a made-up number.
+CANDIDATES = {
+    "Random Forest": (RandomForestClassifier, {"n_estimators": 100, "max_depth": 4, "random_state": SEED}),
+    "Logistic Regression": (LogisticRegression, {"C": 1.0, "max_iter": 1000}),
+    "SVM": (SVC, {"C": 1.0, "kernel": "rbf", "gamma": "scale"}),
+    "KNN": (KNeighborsClassifier, {"n_neighbors": 5, "weights": "uniform"}),
+}
+SCALED = {"Logistic Regression", "SVM", "KNN"}
 
-# --- Step 3: Choose and train a classifier ---
-model = LogisticRegression(max_iter=1000)  # headroom so the solver surely converges
-model.fit(X_train, y_train)  # learns weights (coef_) and biases (intercept_) from training data
+# MLflow saves sklearn models with skops, which refuses Random Forest's tree and KNN's
+# KD-tree types unless we mark them trusted. Safe: we trained these models ourselves.
+SKOPS_TRUSTED = [
+    "sklearn.tree._tree.Tree",
+    "sklearn.neighbors._kd_tree.KDTree",
+    "sklearn.metrics._dist_metrics.EuclideanDistance64",
+]
 
-print("\n=== Step 3: Training ===")
-print("Learned weights shape (classes x features):", model.coef_.shape)
+mlflow.set_tracking_uri(TRACKING_URI)
+mlflow.set_experiment(EXPERIMENT)
 
-# --- Step 4: Make predictions ---
-y_pred = model.predict(X_test)  # y_test = actual classes, y_pred = model's predictions
+results = []
+for name, (cls, params) in CANDIDATES.items():
+    clf = cls(**params)
+    model = make_pipeline(StandardScaler(), clf) if name in SCALED else clf
 
-print("\n=== Step 4: Predictions (first 10 test samples) ===")
-for actual, predicted in zip(y_test[:10], y_pred[:10]):
-    print(f"actual: {iris.target_names[actual]:<11} predicted: {iris.target_names[predicted]}")
+    with mlflow.start_run(run_name=name) as run:
+        model.fit(X_train, y_train)  # validation data never goes into fit()
+        y_pred = model.predict(X_val)
+        metrics = {
+            "accuracy": accuracy_score(y_val, y_pred),
+            "f1_macro": f1_score(y_val, y_pred, average="macro"),
+            "precision_macro": precision_score(y_val, y_pred, average="macro"),
+            "recall_macro": recall_score(y_val, y_pred, average="macro"),
+        }
+        # Multiclass ROC-AUC needs a probability per class; only log it when the model has them.
+        if hasattr(model, "predict_proba"):
+            metrics["roc_auc_ovr_macro"] = roc_auc_score(
+                y_val, model.predict_proba(X_val), multi_class="ovr", average="macro"
+            )
+        else:
+            mlflow.set_tag("roc_auc_ovr_macro", "not calculated (no predict_proba)")
 
-# --- Step 5: Evaluate the model ---
-accuracy = accuracy_score(y_test, y_pred)  # share of correct predictions
-cm = confusion_matrix(y_test, y_pred)      # rows = actual class, columns = predicted class
-correct = cm.trace()                       # diagonal = correctly classified samples
+        mlflow.log_params(params)
+        mlflow.log_param("scaler", "StandardScaler" if name in SCALED else "none")
+        mlflow.log_metrics(metrics)
+        mlflow.set_tags({"version": VERSION, "model_name": name, "eval_split": "validation"})
 
-print("\n=== Step 5: Evaluation ===")
-print(f"Test Accuracy: {accuracy:.4f}")
-print("Confusion matrix (rows = actual, cols = predicted), order:", iris.target_names.tolist())
-print(cm)
-print(f"Correct: {correct}/{len(y_test)}, incorrect: {len(y_test) - correct}")
-# Accuracy alone is not enough: a single number hides WHICH classes get mixed up
-# (off-diagonal cells) and can look high even when a minority class is always wrong.
+        # Artifacts go into a fresh temp dir per run, so runs never overwrite each other's files.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            disp = ConfusionMatrixDisplay.from_predictions(
+                y_val, y_pred, display_labels=iris.target_names
+            )
+            disp.ax_.set_title(f"{name} - validation confusion matrix")
+            disp.figure_.savefig(tmp / "confusion_matrix.png", bbox_inches="tight")
+            plt.close(disp.figure_)
 
-# --- Step 6: Save the trained model ---
-joblib.dump(model, MODEL_PATH)  # serialises the fitted model, incl. learned parameters
+            (tmp / "classification_report.txt").write_text(
+                classification_report(y_val, y_pred, target_names=iris.target_names, digits=4)
+            )
+            joblib.dump(model, tmp / "model.joblib")
+            mlflow.log_artifacts(tmp)
 
-print("\n=== Step 6: Save ===")
-print(f"{MODEL_PATH} created: {os.path.exists(MODEL_PATH)} ({os.path.getsize(MODEL_PATH)} bytes)")
+        # MLflow-format model: this is what gets registered (only for the winner, below).
+        model_info = mlflow.sklearn.log_model(
+            model, name="model", input_example=X_train[:2], skops_trusted_types=SKOPS_TRUSTED
+        )
 
-# --- Step 7: Load and reuse the model (no fit() call) ---
-loaded_model = joblib.load(MODEL_PATH)
-y_pred_loaded = loaded_model.predict(X_test)
-loaded_accuracy = accuracy_score(y_test, y_pred_loaded)
+    results.append(
+        {"name": name, "model": model, "metrics": metrics,
+         "run_id": run.info.run_id, "model_uri": model_info.model_uri}
+    )
+    print(f"{name:<20} f1_macro={metrics['f1_macro']:.4f}  accuracy={metrics['accuracy']:.4f}  run={run.info.run_id}")
 
-print("\n=== Step 7: Load & reuse ===")
-print(f"Original model accuracy: {accuracy:.4f}")
-print(f"Loaded model accuracy:   {loaded_accuracy:.4f}")
-print("Same predictions:       ", (y_pred == y_pred_loaded).all())
-# Same output without re-training: the file stores the already-learned parameters,
-# and predict() just applies them - it's deterministic.
+# --- Pick the winner by validation F1-macro (on a tie, the earlier model in CANDIDATES wins) ---
+best = max(results, key=lambda r: r["metrics"]["f1_macro"])
+
+# --- Save winner for the Streamlit app: model and metadata from the SAME run ---
+joblib.dump(best["model"], APP_DIR / "model.joblib")
+
+# --- Register only the winner; each call adds a new version of IrisModel ---
+registered = mlflow.register_model(best["model_uri"], REGISTERED_MODEL)
+
+meta = {
+    "best_model": best["name"],
+    "metrics": {k: round(v, 4) for k, v in best["metrics"].items()},
+    "eval_split": "validation (20%, random_state=67)",
+    "mlflow_run_id": best["run_id"],
+    "version": VERSION,
+    "registered_model": REGISTERED_MODEL,
+    "registry_version": int(registered.version),
+}
+(APP_DIR / "model_meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+
+# --- Sanity check: the saved file loads and predicts before we open Streamlit ---
+loaded = joblib.load(APP_DIR / "model.joblib")
+assert (loaded.predict(X_val) == best["model"].predict(X_val)).all()
+print(f"Check: app/model.joblib predicts {iris.target_names[loaded.predict([[5.1, 3.5, 1.4, 0.2]])[0]]} for a setosa flower")
+
+print(f"\nBest model: {best['name']} (f1_macro={best['metrics']['f1_macro']:.4f})")
+print(f"Registered {REGISTERED_MODEL} version {registered.version}, run {best['run_id']}")

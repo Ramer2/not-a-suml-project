@@ -1,0 +1,15 @@
+{
+  "best_model": "Random Forest",
+  "metrics": {
+    "accuracy": 0.9667,
+    "f1_macro": 0.9629,
+    "precision_macro": 0.9524,
+    "recall_macro": 0.9778,
+    "roc_auc_ovr_macro": 1.0
+  },
+  "eval_split": "validation (20%, random_state=67)",
+  "mlflow_run_id": "0d698779a73448b78447bf871087f61e",
+  "version": "v1.0.0",
+  "registered_model": "IrisModel",
+  "registry_version": 1
+}

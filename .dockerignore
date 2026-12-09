@@ -9,3 +9,6 @@ train_model.py
 tests/
 .github/
 *.md
+mlflow.db
+mlartifacts/
+requirements-train.txt
